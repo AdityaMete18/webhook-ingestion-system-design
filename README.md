@@ -1,7 +1,7 @@
 # Webhook Ingestion at 1 TB/day: Idempotent, Durable Storage in Amazon S3
 
-> **Status: design document (revision 2). No code has been written or run, and nothing has been load tested.**
-> Every figure is a quote from documentation (linked), a calculation from stated assumptions, or a proposal. Section 14 lists the tests needed to prove the design; all are marked "Not run". A beginner-oriented glossary and Q&A live in [INTERVIEW.md](INTERVIEW.md).
+> **Status: design document (revision 2.1). No code has been written or run, and nothing has been load tested.**
+> Every figure is a quote from documentation (linked), a calculation from stated assumptions, or a proposal. Section 14 lists the tests needed to prove the design; all are marked "Not run". 
 
 | Tag | Meaning |
 |---|---|
