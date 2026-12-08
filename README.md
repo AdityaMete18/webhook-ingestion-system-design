@@ -1,7 +1,7 @@
 # Webhook Ingestion at 1 TB/day: Idempotent, Durable Storage in Amazon S3
 
-> **Status: design document (revision 2.1). No code has been written or run, and nothing has been load tested.**
-> Every figure is a quote from documentation (linked), a calculation from stated assumptions, or a proposal. Section 14 lists the tests needed to prove the design; all are marked "Not run". 
+> **Status:** Proposed system design.
+> No implementation or load testing has been performed. Capacity and cost estimates are based on documented assumptions and require validation before deployment. Section 14 lists the proposed tests; all are marked "Not run".
 
 | Tag | Meaning |
 |---|---|
@@ -26,7 +26,7 @@
 12. [Cost](#12-cost)
 13. [Technology choices and trade-offs](#13-technology-choices-and-trade-offs)
 14. [Testing strategy](#14-testing-strategy)
-15. [Revision notes and known limitations](#15-revision-notes-and-known-limitations)
+15. [Known limitations](#15-known-limitations)
 16. [Verification status and references](#16-verification-status-and-references)
 
 ---
@@ -196,7 +196,7 @@ loop up to N attempts within a time budget:
 | `POST /v1/webhooks/{source}` | Receive one event. `{source}` is a registered name in `[a-z0-9-]`; each source has its own secret. |
 | `GET /healthz` | ALB health check. **Shallow: confirms the process is up and does not call S3, Secrets Manager or any dependency.** |
 
-**Why `/healthz` stays shallow (health-check behavior, corrected in this revision).**
+**Why `/healthz` stays shallow.**
 
 - When *all* targets fail health checks in *all* enabled AZs, an ALB **fails open** and routes to all targets regardless of health [AWS docs]. A deep check therefore cannot protect the service from a total dependency outage; the ALB would route to the failing tasks anyway.
 - The ECS service scheduler **replaces tasks the load balancer marks unhealthy**; with no grace period set (the default is 0) it does so immediately [AWS docs]. An S3 problem is not fixed by replacing tasks, so a deep check would cause task churn exactly when capacity is needed. Partial failures also pull some targets out of rotation and concentrate load on the rest.
@@ -440,7 +440,7 @@ Deduplication state is the existence of the object, so deleting an object both r
 **Lifecycle 128 KB default [AWS docs].** Since September 2024, new or modified lifecycle configurations apply a default minimum object size of 128 KB for transitions ([announcement](https://aws.amazon.com/about-aws/whats-new/2024/09/amazon-s3-default-minimum-object-size-lifecycle-transition-rules)). The `TransitionDefaultMinimumObjectSize` setting has two values: `all_storage_classes_128K` (objects under 128 KB do not transition to any class) and `varies_by_storage_class` (objects under 128 KB *can* transition to Glacier Flexible Retrieval and Deep Archive). A custom `ObjectSizeGreaterThan`/`ObjectSizeLessThan` filter always overrides the default ([API reference](https://docs.aws.amazon.com/boto3/latest/reference/services/s3/bucketlifecycleconfiguration/transition_default_minimum_object_size.html)). Consequences for 5 KB events:
 
 - With the default, lifecycle **transitions skip our objects entirely**: nothing is paid and nothing is saved. Expiration is a separate action and is unaffected.
-- **Set `all_storage_classes_128K` explicitly** and do not add size filters or `varies_by_storage_class` rules for tiny objects. Overriding would pay a transition request per object. For scale, Standard-IA transitions are priced at $0.01 per 1,000 requests [AWS docs: [S3 pricing](https://aws.amazon.com/s3/pricing/)], which for 200 million objects/day would be about **$2,000/day**, twice the write cost. (An earlier revision presented this as a default risk; it applies only if the default is overridden.)
+- **Set `all_storage_classes_128K` explicitly** and do not add size filters or `varies_by_storage_class` rules for tiny objects. Overriding would pay a transition request per object. For scale, Standard-IA transitions are priced at $0.01 per 1,000 requests [AWS docs: [S3 pricing](https://aws.amazon.com/s3/pricing/)], which for 200 million objects/day would be about **$2,000/day**, twice the write cost.
 - Cheaper storage for old data requires batching or compaction first ([13.3](#133-future-optimization-batching)).
 
 ### 9.4 Data-loss guarantees (exact wording)
@@ -460,7 +460,7 @@ Deduplication state is the existence of the object, so deleting an object both r
 
 ### 9.5 Optional hardening: SQS write buffer (not in baseline)
 
-An earlier statement that a queue "does not remove" outage exposure was too strong. The accurate picture:
+An SQS buffer can isolate the ingest tier from temporary S3 outages, subject to queue retention and recovery capacity:
 
 ```mermaid
 flowchart LR
@@ -682,31 +682,7 @@ Results of T7/T8 must be fed back into sections 7, 8 and 12; until then those se
 
 ---
 
-## 15. Revision notes and known limitations
-
-| # | Item | Change in this revision |
-|---|---|---|
-| 1 | ALB health checks | Corrected rationale: ALB fails open, and ECS replaces tasks marked unhealthy, so a deep check causes churn rather than protection ([5.1](#51-endpoints)). |
-| 2 | Event ID and retries | Event ID is signed; every retry re-signed; hazard and test added ([5.2](#52-authentication-contract)). |
-| 3 | Data-loss, deletion, retention | Exact guarantee wording; lifecycle deletion reopens dedupe; versioning and Object Lock implications ([9.3](#93-retention-and-deletion-limits), [9.4](#94-data-loss-guarantees-exact-wording)). |
-| 4 | SQS buffering | Earlier claim corrected; benefits, limits and cost documented as an optional hardening step ([9.5](#95-optional-hardening-sqs-write-buffer-not-in-baseline)). |
-| 5 | Lifecycle 128 KB default | The "$2,000/day trap" applies only when the default is overridden ([9.3](#93-retention-and-deletion-limits)). |
-| 6 | SDK and billing | `IfNoneMatch` verified in SDK v3 type definitions; retry behavior documented; duplicates assumed billed ([9.2](#92-sdk-behavior-and-duplicate-billing)). |
-| 7 | Private connectivity and Region | Endpoints chosen over NAT; `us-east-1` reference prices ([3.2](#32-network-and-private-connectivity), [12](#12-cost)). |
-| 8 | Unique vs duplicate volume | Incoming and unique volume separated ([7.1](#71-incoming-vs-unique-volume)). |
-
-### Pre-submission corrections (revision 2.1)
-
-| # | Section | Change |
-|---|---|---|
-| 1 | [10](#10-security) | Task role now includes `secretsmanager:GetSecretValue` (scoped to source secrets) for runtime secret retrieval; execution role clarified. |
-| 2 | [7.3](#73-concurrent-s3-writes-littles-law-in-flight--rate-x-latency) | SDK default of 50 sockets per origin documented, with the peak, AZ-loss and slow-S3 cases where it is exceeded; tuning and tests added. |
-| 3 | [9.5](#95-optional-hardening-sqs-write-buffer-not-in-baseline) | SQS option: delete only after `200`/`412`; per-entry batch failures checked on send and delete. |
-| 4 | [6.1](#61-the-key) | Stable event ID is required; body-hash fallback removed because it can discard legitimate identical events. |
-| 5 | [2](#2-requirements-and-assumptions) | 5 KB average and 5x peak labeled as my design assumptions, not company requirements. |
-| 6 | [12.5](#125-what-these-calculations-exclude) | Cost exclusions stated: internal billable retries and several infrastructure charges. |
-
-**Carried forward from revision 1:** `409` means a conflicting operation (retry), not two identical writes racing; hash prefixes are not required for S3 performance; same-ID-different-body is not detected by default; default Fargate vCPU quota is 6; `ALBRequestCountPerTarget` is per minute.
+## 15. Known limitations
 
 **Known limitations.** No ordering. Durability depends on sender retries (or the optional queue). Single Region. Same-ID-different-body is dropped silently. Dedupe window ends when objects expire. Every figure that depends on A5, A6 or the [Unverified] prices is an estimate until measured.
 
